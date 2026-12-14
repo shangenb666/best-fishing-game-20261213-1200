@@ -1,0 +1,1016 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TIDELEDGER — the tide is your clock and your shop</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0a1622; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center;
+         font-family: Georgia, 'Times New Roman', serif; }
+  canvas { display: block; box-shadow: 0 12px 60px rgba(0,0,0,.65); border-radius: 6px;
+           background: #123; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="cv" width="1280" height="720"></canvas>
+<script>
+'use strict';
+/* =====================================================================
+   TIDELEDGER — the tide is your clock and your shop.
+   One finite day, 06:00 to dusk at 20:00. The tide rises and falls on
+   its own schedule: it floods some of the 12 named spots (bonus fish,
+   bonus prices), dries others out completely, and it sets the dock
+   price multiplier — at high water the buyer's boat can reach you and
+   pays up to +40%, at low water she cannot and pays 20% under par.
+   So the whole game is reading one gauge: where to stand, when to
+   cast, and when to sell. 24 species, 8 pieces of gear, 4 coves,
+   one ledger, one dusk audit against a par of 1250 coins of earnings.
+   ===================================================================== */
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const W = 1280, H = 720;
+const PANEL_X = 944;                 // right-hand ledger panel starts here
+const DAY_START = 6 * 60, DAY_END = 20 * 60, PAR = 1250;
+
+/* ---------------- the finite content: 24 species ----------------
+   name, cove (0-3), min/max kg, coins per kg, rarity 0 common..3 legend,
+   body colour, belly colour. Six species belong to each cove.        */
+const SPECIES = [
+  ['Copper Sprat',    0, 0.1, 0.5,  22, 0, '#c97b3f', '#f2d5a0'],
+  ['Harbour Perch',   0, 0.3, 1.2,  30, 0, '#7fa653', '#e8e4b8'],
+  ['Bell Bream',      0, 0.5, 1.8,  38, 1, '#b8a24a', '#f4ecc8'],
+  ['Gullwing Mackerel',0,0.4, 1.4,  44, 1, '#4a7d9b', '#dfe9ec'],
+  ['Lantern Sardine', 0, 0.1, 0.4,  66, 2, '#5b8fd6', '#ffe9a8'],
+  ['Old Bell Cod',    0, 2.0, 6.5,  58, 3, '#6b7a52', '#d8dcc0'],
+  ['Reed Pike',       1, 0.6, 2.4,  36, 0, '#5d8a4e', '#e2e8c4'],
+  ['Glassfin Pike',   1, 1.2, 4.2,  72, 2, '#7fc4c9', '#eafafa'],
+  ['Mudskipper Eel',  1, 0.3, 1.0,  48, 1, '#8a6b4a', '#e0cfa8'],
+  ['Silt Tench',      1, 0.5, 1.6,  34, 0, '#7a7d4a', '#e6e2bc'],
+  ['Mirror Carp',     1, 1.0, 3.6,  52, 1, '#c2a15a', '#f6ead0'],
+  ['Widow Catfish',   1, 2.5, 7.0,  64, 3, '#4a4a5e', '#c9c9d8'],
+  ['Saltflat Flounder',2,0.4, 1.5,  42, 0, '#a08a68', '#ece0c4'],
+  ['Brine Sole',      2, 0.3, 1.1,  56, 1, '#b09468', '#f2e6cc'],
+  ['Crab-Eater Wrasse',2,0.5, 1.9,  62, 1, '#3f9b8a', '#d8f2e4'],
+  ['Amberjack Pup',   2, 0.8, 2.8,  70, 2, '#d69a3f', '#fbeecb'],
+  ['Tidepool Goby',   2, 0.1, 0.3,  80, 2, '#d66a8a', '#fde3ec'],
+  ['Drowned Kingfish',2, 3.0, 8.0,  88, 3, '#3a5a8c', '#d5e4f6'],
+  ['Cinder Trout',    3, 0.4, 1.6,  60, 1, '#9b5a4a', '#f2dcc8'],
+  ['Ashscale Salmon', 3, 1.0, 3.8,  84, 2, '#c97a6a', '#fbe4da'],
+  ['Ember Koi',       3, 0.6, 2.2,  96, 2, '#d65a2e', '#ffe3c2'],
+  ['Basalt Sturgeon', 3, 2.5, 7.5,  92, 3, '#565664', '#d2d2de'],
+  ['Cinder Minnow',   3, 0.1, 0.4,  28, 0, '#8a8a92', '#e8e8ee'],
+  ['Phoenix Ray',     3, 2.0, 5.5, 130, 3, '#e08a2e', '#fff0d0'],
+];
+const RARITY = ['common', 'uncommon', 'rare', 'legend'];
+
+/* ---------------- 4 coves x 3 named spots = 12 ----------------
+   elev: the tide height (0..1) at which the spot floods. Below
+   elev-0.38 the flat is dry mud and nobody can fish it at all.       */
+const COVES = ['Gull Cove', 'Bell Reach', 'Mudflat Bay', 'Cinder Cove'];
+const SPOTS = [
+  { name: 'Gull Post',     cove: 0, elev: 0.30, depth: 4 },
+  { name: 'Bell Buoy',     cove: 0, elev: 0.55, depth: 9 },
+  { name: 'Harbour Mouth', cove: 0, elev: 0.15, depth: 12 },
+  { name: 'Reed Narrows',  cove: 1, elev: 0.45, depth: 3 },
+  { name: 'Sunken Bell',   cove: 1, elev: 0.65, depth: 7 },
+  { name: 'Eelgrass Bed',  cove: 1, elev: 0.35, depth: 5 },
+  { name: 'Salt Pan Edge', cove: 2, elev: 0.70, depth: 2 },
+  { name: 'Flounder Flat', cove: 2, elev: 0.50, depth: 3 },
+  { name: 'Wreck Ribs',    cove: 2, elev: 0.25, depth: 10 },
+  { name: 'Cinder Steps',  cove: 3, elev: 0.60, depth: 4 },
+  { name: 'Ashfall Pool',  cove: 3, elev: 0.40, depth: 6 },
+  { name: 'Phoenix Vent',  cove: 3, elev: 0.75, depth: 8 },
+];
+
+/* ---------------- 8 pieces of gear ---------------- */
+const GEAR = [
+  { name: 'Bamboo Rod',    price: 0,   note: 'the family rod. Reels 1.0x' },
+  { name: 'Carbon Rod',    price: 180, note: 'reels 1.45x, casts further' },
+  { name: 'Braided Line',  price: 140, note: 'line snaps at 130 tension, not 100' },
+  { name: 'Glass Lure',    price: 90,  note: 'bites come 40% sooner' },
+  { name: 'Glow Squid',    price: 220, note: 'rare fish bite twice as often' },
+  { name: 'Wide Creel',    price: 110, note: 'carry 10 fish, not 6' },
+  { name: 'Tide Boots',    price: 160, note: 'fish the dry flats anyway' },
+  { name: 'Brass Reel',    price: 260, note: 'tension eases 60% faster' },
+];
+
+/* ---------------- small helpers ---------------- */
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function fmtClock(mins) {
+  const h = Math.floor(mins / 60), m = Math.floor(mins % 60);
+  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+}
+/* deterministic pseudo-random for scenery, so screenshots are stable */
+function srand(seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; }
+const sceneryRand = srand(20261214);
+const STARS = Array.from({ length: 90 }, () => ({ x: sceneryRand() * PANEL_X, y: sceneryRand() * 300, r: sceneryRand() * 1.6 + 0.4 }));
+const CLOUDS = Array.from({ length: 7 }, (_, i) => ({ x: sceneryRand() * PANEL_X, y: 36 + i * 34 + sceneryRand() * 18, s: 0.7 + sceneryRand() * 1.1 }));
+const GULLS = Array.from({ length: 5 }, (_, i) => ({ x: 120 + i * 170 + sceneryRand() * 60, y: 90 + sceneryRand() * 90, p: sceneryRand() * 6.28 }));
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function text(str, x, y, size, colour, align, weight) {
+  ctx.font = (weight || '') + ' ' + size + 'px Georgia, serif';
+  ctx.fillStyle = colour; ctx.textAlign = align || 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(str, x, y);
+}
+function panel(x, y, w, h, fill) {
+  ctx.fillStyle = fill || 'rgba(10,26,38,0.88)'; rr(x, y, w, h, 10); ctx.fill();
+  ctx.strokeStyle = 'rgba(214,178,106,0.55)'; ctx.lineWidth = 1.5; rr(x, y, w, h, 10); ctx.stroke();
+}
+function bar(x, y, w, h, frac, colour, back) {
+  ctx.fillStyle = back || 'rgba(255,255,255,0.14)'; rr(x, y, w, h, h / 2); ctx.fill();
+  if (frac > 0) { ctx.fillStyle = colour; rr(x, y, Math.max(h, w * clamp(frac, 0, 1)), h, h / 2); ctx.fill(); }
+}
+/* ---------------- game state ---------------- */
+const S = {
+  screen: 'play',            // play | atlas | log | audit
+  started: false,            // title overlay dismissed
+  clock: DAY_START + 40,     // minutes since midnight
+  cove: 0, spot: 1,          // current cove / spot index into SPOTS
+  phase: 'idle',             // idle | charging | waiting | bite | fight
+  power: 0, powerDir: 1,     // cast charge sweep
+  bobber: null,              // {x, y, dist}
+  biteAt: 0, biteWindow: 0,  // timers (seconds, game time)
+  fish: null,                // the one on the line
+  tension: 0, stamina: 0, dist: 0, surge: 0, surgeIn: 2,
+  holding: false,
+  coins: 0, ledger: [],      // ledger entries: {sp, kg, base, sold, bonus, when, spot}
+  owned: [true, false, false, false, false, false, false, false],
+  toast: '', toastT: 0, lastCatch: null,
+  muted: false, t: 0, shot: null,
+  best: Number(localStorage.getItem('tideledger-best') || 0),
+};
+const buttons = [];          // rebuilt every frame: {x,y,w,h,label,fn,hot}
+
+function tideHeight(clock) {
+  /* one full tide every 6 game hours, high water near 09:00 and 15:00 */
+  return 0.5 + 0.5 * Math.sin(((clock - DAY_START) / 360) * Math.PI * 2 - Math.PI / 2 + 1.9);
+}
+function tideRising(clock) { return tideHeight(clock + 5) > tideHeight(clock); }
+function dockMultiplier(clock) { return 0.8 + 0.6 * tideHeight(clock); }  // 0.80x .. 1.40x
+function spotState(spot, clock) {
+  const h = tideHeight(clock);
+  if (h < spot.elev - 0.38 && !S.owned[6]) return 'dry';
+  if (h > spot.elev + 0.18) return 'flooded';
+  return 'open';
+}
+function creelCap() { return S.owned[5] ? 10 : 6; }
+function heldFish() { return S.ledger.filter(e => e.sold === 0); }
+function heldValue() { return heldFish().reduce((a, e) => a + e.base, 0); }
+function speciesSeen() { return new Set(S.ledger.map(e => e.sp)).size; }
+function tideBonusTotal() { return S.ledger.reduce((a, e) => a + e.bonus, 0); }
+function bestFish() {
+  return S.ledger.reduce((a, e) => (!a || e.kg > a.kg ? e : a), null);
+}
+
+/* ---------------- sound: tiny WebAudio, no files ---------------- */
+let audio = null;
+function beep(freq, dur, type, gain) {
+  if (S.muted) return;
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type || 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(gain || 0.06, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + dur);
+    o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + dur);
+  } catch (e) { /* sound is decoration; never break the game for it */ }
+}
+const sfx = {
+  cast: () => beep(520, 0.18, 'sine', 0.04),
+  splash: () => beep(190, 0.25, 'triangle', 0.07),
+  bite: () => { beep(880, 0.12, 'square', 0.05); setTimeout(() => beep(1174, 0.16, 'square', 0.05), 110); },
+  catch: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => beep(f, 0.22, 'triangle', 0.06), i * 95)),
+  snap: () => beep(140, 0.4, 'sawtooth', 0.08),
+  coin: () => { beep(988, 0.1, 'square', 0.04); setTimeout(() => beep(1318, 0.18, 'square', 0.04), 80); },
+};
+
+/* ---------------- the fishing itself ---------------- */
+function pickSpecies(spot, castPower) {
+  /* pool = this cove's six species; far casts and flooded spots and the
+     Glow Squid all tilt the odds toward the rare end of the pool. */
+  const pool = SPECIES.map((s, i) => i).filter(i => SPECIES[i][1] === spot.cove);
+  const flooded = spotState(spot, S.clock) === 'flooded';
+  let total = 0; const weights = pool.map(i => {
+    const r = SPECIES[i][5];
+    let w = [46, 26, 11, 3][r];
+    if (castPower > 70) w *= [0.7, 1.1, 1.8, 2.6][r];
+    if (flooded) w *= [0.8, 1.15, 1.7, 2.2][r];
+    if (S.owned[4]) w *= [0.85, 1.1, 2.0, 2.0][r];
+    total += w; return w;
+  });
+  let roll = Math.random() * total;
+  for (let k = 0; k < pool.length; k++) { roll -= weights[k]; if (roll <= 0) return pool[k]; }
+  return pool[0];
+}
+function startCharge() {
+  if (S.phase !== 'idle' || S.screen !== 'play') return;
+  if (spotState(SPOTS[S.spot], S.clock) === 'dry') { toast('Dry mud — the tide has left ' + SPOTS[S.spot].name + '. Pick another spot.'); return; }
+  if (heldFish().length >= creelCap()) { toast('Creel full (' + creelCap() + '). Sell at the dock first — watch the tide price.'); return; }
+  S.phase = 'charging'; S.power = 0; S.powerDir = 1;
+}
+function releaseCast() {
+  if (S.phase !== 'charging') return;
+  const spot = SPOTS[S.spot];
+  const maxDist = S.owned[1] ? 46 : 38;
+  S.dist = 8 + (S.power / 100) * (maxDist - 8);
+  S.bobber = { dist: S.dist, power: S.power };
+  S.phase = 'waiting';
+  S.biteAt = (1.6 + Math.random() * 3.2) * (S.owned[3] ? 0.6 : 1);
+  sfx.cast(); setTimeout(sfx.splash, 420);
+  toast('Cast ' + S.dist.toFixed(0) + ' m at ' + spot.name + (S.power > 70 ? ' — deep water, rarer fish.' : '.'));
+}
+function hookFish() {
+  const spot = SPOTS[S.spot];
+  const sp = pickSpecies(spot, S.bobber ? S.bobber.power : 50);
+  const s = SPECIES[sp];
+  const kg = Math.round((s[2] + Math.random() * (s[3] - s[2])) * 10) / 10;
+  S.fish = { sp, kg };
+  S.stamina = 30 + kg * 16 + s[5] * 12;
+  S.tension = 34; S.surge = 0; S.surgeIn = 1.6 + Math.random();
+  S.phase = 'fight';
+  toast('Hooked! Hold to reel, ease off when it surges. Tension in the green drains it fastest.');
+}
+function landFish() {
+  const s = SPECIES[S.fish.sp];
+  const flooded = spotState(SPOTS[S.spot], S.clock) === 'flooded';
+  const base = Math.round(S.fish.kg * s[4] * (flooded ? 1.3 : 1));
+  const entry = { sp: S.fish.sp, kg: S.fish.kg, base, sold: 0, bonus: 0,
+                  when: fmtClock(S.clock), spot: SPOTS[S.spot].name, flooded };
+  S.ledger.push(entry); S.lastCatch = entry;
+  S.phase = 'idle'; S.fish = null; S.bobber = null; S.tension = 0;
+  sfx.catch();
+  toast('Landed a ' + s[0] + ', ' + entry.kg.toFixed(1) + ' kg — worth ' + base +
+        ' coins' + (flooded ? ' (flooded-spot +30% included)' : '') + '. Creel ' +
+        heldFish().length + '/' + creelCap() + '.');
+}
+function loseFish(why) {
+  S.phase = 'idle'; S.fish = null; S.bobber = null; S.tension = 0;
+  sfx.snap(); toast(why);
+}
+function sellAtDock() {
+  const held = heldFish();
+  if (!held.length) { toast('Nothing in the creel to sell.'); return; }
+  const mult = dockMultiplier(S.clock);
+  let gained = 0, bonus = 0;
+  for (const e of held) {
+    e.sold = Math.round(e.base * mult);
+    e.bonus = Math.max(0, e.sold - e.base);
+    gained += e.sold; bonus += e.bonus;
+  }
+  S.coins += gained; sfx.coin();
+  toast('Sold ' + held.length + ' fish at ' + mult.toFixed(2) + 'x tide price: +' + gained +
+        ' coins' + (bonus ? ' (tide bonus +' + bonus + ')' : ' — low water, the buyer haggled') + '.');
+}
+function buyGear(i) {
+  const g = GEAR[i];
+  if (S.owned[i]) return;
+  if (S.coins < g.price) { toast(g.name + ' costs ' + g.price + ' — you hold ' + S.coins + '. Sell at high tide.'); return; }
+  S.coins -= g.price; S.owned[i] = true; sfx.coin();
+  toast('Bought the ' + g.name + '. ' + g.note + '.');
+}
+function toast(msg) { S.toast = msg; S.toastT = 5.5; }
+function endDay() {
+  /* dusk: whatever is still in the creel sells at the last tide price */
+  const held = heldFish();
+  if (held.length) {
+    const mult = dockMultiplier(DAY_END);
+    for (const e of held) { e.sold = Math.round(e.base * mult); e.bonus = Math.max(0, e.sold - e.base); S.coins += e.sold; }
+  }
+  S.screen = 'audit'; S.phase = 'idle'; S.fish = null;
+  const gross = S.ledger.reduce((a, e) => a + e.sold, 0);
+  if (gross > S.best) { S.best = gross; localStorage.setItem('tideledger-best', String(S.best)); }
+}
+function newDay() {
+  S.clock = DAY_START + 40; S.coins = 0; S.ledger = []; S.phase = 'idle';
+  S.fish = null; S.bobber = null; S.screen = 'play'; S.lastCatch = null;
+  toast('Dawn. High water near 09:00 and 15:00 — flood the flats, sell on the rise.');
+}
+
+/* ---------------- per-frame update ---------------- */
+function update(dt) {
+  S.t += dt;
+  if (S.toastT > 0) S.toastT -= dt;
+  if (S.shot || !S.started || S.screen === 'audit') return;
+  if (S.screen === 'play') {
+    S.clock += dt * 2;                       // 1 real second = 2 game minutes; a day is ~7 minutes
+    if (S.clock >= DAY_END) { S.clock = DAY_END; endDay(); return; }
+  }
+  if (S.phase === 'charging') {
+    S.power += S.powerDir * dt * 95;
+    if (S.power > 100) { S.power = 100; S.powerDir = -1; }
+    if (S.power < 0) { S.power = 0; S.powerDir = 1; }
+  } else if (S.phase === 'waiting') {
+    S.biteAt -= dt;
+    if (S.biteAt <= 0) { S.phase = 'bite'; S.biteWindow = 0.95; sfx.bite(); }
+  } else if (S.phase === 'bite') {
+    S.biteWindow -= dt;
+    if (S.biteWindow <= 0) { S.phase = 'waiting'; S.biteAt = 1.2 + Math.random() * 2.4; toast('It nosed the lure and left. Wait for the next bite…'); }
+  } else if (S.phase === 'fight' && S.fish) {
+    const snapAt = S.owned[2] ? 130 : 100;
+    S.surgeIn -= dt;
+    if (S.surgeIn <= 0) { S.surge = 0.85; S.surgeIn = 1.9 + Math.random() * 1.3; }
+    if (S.surge > 0) S.surge -= dt;
+    const surging = S.surge > 0;
+    if (S.holding) {
+      const reelRate = (S.owned[1] ? 4.6 : 3.2) * (surging ? 0.35 : 1);
+      S.dist -= reelRate * dt;
+      S.tension += (surging ? 46 : 17) * dt;
+      const sweet = S.tension >= 40 && S.tension <= 82;
+      S.stamina -= (sweet ? 13 : 6.5) * dt;
+    } else {
+      S.tension -= (S.owned[7] ? 44 : 27) * dt;
+      S.dist += (surging ? 2.6 : 0.7) * dt;
+      S.stamina -= 1.2 * dt;
+    }
+    S.tension = clamp(S.tension, 0, snapAt + 5);
+    if (S.tension >= snapAt) { loseFish('The line sang, then snapped at ' + snapAt + ' tension. Ease off during surges.'); return; }
+    if (S.dist <= 0.5 || S.stamina <= 0) landFish();
+  }
+}
+/* ---------------- drawing: fish, scene, HUD ---------------- */
+function drawFish(x, y, len, spIdx, flip, alpha, known) {
+  const s = SPECIES[spIdx];
+  ctx.save(); ctx.translate(x, y); ctx.scale(flip ? -1 : 1, 1);
+  ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+  const hgt = len * 0.34;
+  ctx.fillStyle = known === false ? '#22384a' : s[6];
+  ctx.beginPath();                                   // tail
+  ctx.moveTo(-len * 0.42, 0); ctx.lineTo(-len * 0.68, -hgt * 0.75);
+  ctx.lineTo(-len * 0.60, 0); ctx.lineTo(-len * 0.68, hgt * 0.75);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, 0, len * 0.5, hgt * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+  if (known !== false) {
+    ctx.fillStyle = s[7];
+    ctx.beginPath(); ctx.ellipse(len * 0.04, hgt * 0.26, len * 0.40, hgt * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';        // back stripes
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.ellipse(-len * 0.22 + i * len * 0.2, -hgt * 0.30, len * 0.045, hgt * 0.30, 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = s[6];                            // dorsal fin
+    ctx.beginPath(); ctx.moveTo(-len * 0.15, -hgt * 0.5); ctx.lineTo(len * 0.08, -hgt * 0.95);
+    ctx.lineTo(len * 0.22, -hgt * 0.45); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#10202e';
+    ctx.beginPath(); ctx.arc(len * 0.34, -hgt * 0.12, Math.max(2, len * 0.045), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(len * 0.36, -hgt * 0.18, Math.max(1, len * 0.018), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function skyColours(clock) {
+  /* dawn -> noon -> late gold -> dusk, keyed to the day clock */
+  const stops = [
+    [360, '#2c4a6e', '#e8a56b'], [540, '#5f97c4', '#cfe4ee'], [780, '#6fa8cf', '#dceef2'],
+    [1020, '#5d8fb8', '#f2cf9a'], [1140, '#3d5a80', '#f0a56a'], [1200, '#23354e', '#d97a52'],
+  ];
+  for (let i = 1; i < stops.length; i++) {
+    if (clock <= stops[i][0]) {
+      const t = (clock - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
+      return [mix(stops[i - 1][1], stops[i][1], t), mix(stops[i - 1][2], stops[i][2], t)];
+    }
+  }
+  return [stops[5][1], stops[5][2]];
+}
+function mix(a, b, t) {
+  const pa = [1, 3, 5].map(i => parseInt(a.substr(i, 2), 16));
+  const pb = [1, 3, 5].map(i => parseInt(b.substr(i, 2), 16));
+  return 'rgb(' + pa.map((v, i) => Math.round(lerp(v, pb[i], t))).join(',') + ')';
+}
+
+function drawScene() {
+  const horizon = 408, tide = tideHeight(S.clock);
+  const waterY = horizon + 26 - tide * 34;           // the waterline itself moves with the tide
+  const [skyTop, skyLow] = skyColours(S.clock);
+  const sky = ctx.createLinearGradient(0, 0, 0, horizon + 40);
+  sky.addColorStop(0, skyTop); sky.addColorStop(1, skyLow);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, PANEL_X, H);
+  const duskiness = clamp((S.clock - 1050) / 150, 0, 1);
+  if (duskiness > 0.25) {
+    ctx.fillStyle = 'rgba(255,246,220,' + (duskiness - 0.25) + ')';
+    for (const st of STARS) { ctx.beginPath(); ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2); ctx.fill(); }
+  }
+  /* sun arcs across the day */
+  const sunT = clamp((S.clock - DAY_START) / (DAY_END - DAY_START), 0, 1);
+  const sunX = 90 + sunT * (PANEL_X - 220), sunY = 330 - Math.sin(sunT * Math.PI) * 250;
+  const glow = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 130);
+  glow.addColorStop(0, 'rgba(255,236,180,0.95)'); glow.addColorStop(0.25, 'rgba(255,205,120,0.45)');
+  glow.addColorStop(1, 'rgba(255,205,120,0)');
+  ctx.fillStyle = glow; ctx.fillRect(sunX - 140, sunY - 140, 280, 280);
+  ctx.fillStyle = '#fff3cf'; ctx.beginPath(); ctx.arc(sunX, sunY, 27, 0, Math.PI * 2); ctx.fill();
+  /* clouds + gulls */
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  for (const c of CLOUDS) {
+    const cx = (c.x + S.t * 4 * c.s) % (PANEL_X + 240) - 120;
+    for (const [dx, dy, r] of [[0, 0, 34], [36, 6, 26], [-38, 8, 24], [8, -14, 24]]) {
+      ctx.beginPath(); ctx.ellipse(cx + dx * c.s, c.y + dy * c.s, r * c.s, r * 0.42 * c.s, 0, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.strokeStyle = 'rgba(30,50,66,0.8)'; ctx.lineWidth = 2;
+  for (const g of GULLS) {
+    const gx = g.x + Math.sin(S.t * 0.24 + g.p) * 26, gy = g.y + Math.sin(S.t * 0.9 + g.p) * 7;
+    const flap = Math.sin(S.t * 6 + g.p) * 6;
+    ctx.beginPath(); ctx.moveTo(gx - 13, gy + flap); ctx.quadraticCurveTo(gx - 4, gy - 5, gx, gy);
+    ctx.quadraticCurveTo(gx + 4, gy - 5, gx + 13, gy + flap); ctx.stroke();
+  }
+  /* headlands + lighthouse */
+  ctx.fillStyle = '#3c5a68';
+  ctx.beginPath(); ctx.moveTo(0, horizon);
+  ctx.quadraticCurveTo(150, horizon - 128, 330, horizon - 62);
+  ctx.quadraticCurveTo(470, horizon - 16, 620, horizon); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#2e4a58';
+  ctx.beginPath(); ctx.moveTo(PANEL_X, horizon);
+  ctx.quadraticCurveTo(PANEL_X - 170, horizon - 104, PANEL_X - 330, horizon - 44);
+  ctx.quadraticCurveTo(PANEL_X - 430, horizon - 10, PANEL_X - 520, horizon); ctx.closePath(); ctx.fill();
+  const lx = PANEL_X - 148, ly = horizon - 96;
+  ctx.fillStyle = '#e8e2d4'; ctx.fillRect(lx - 11, ly, 22, 74);
+  ctx.fillStyle = '#b8452e'; ctx.fillRect(lx - 11, ly + 16, 22, 13); ctx.fillRect(lx - 11, ly + 44, 22, 13);
+  ctx.fillStyle = '#26343e'; ctx.fillRect(lx - 13, ly - 12, 26, 12);
+  const lamp = 0.35 + duskiness * 0.65;
+  ctx.fillStyle = 'rgba(255,224,140,' + lamp + ')';
+  ctx.beginPath(); ctx.arc(lx, ly - 6, 6, 0, Math.PI * 2); ctx.fill();
+  if (duskiness > 0.3) {
+    const beam = ctx.createLinearGradient(lx, ly, lx - 330, ly + 60);
+    beam.addColorStop(0, 'rgba(255,230,160,' + 0.30 * duskiness + ')'); beam.addColorStop(1, 'rgba(255,230,160,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath(); ctx.moveTo(lx, ly - 8); ctx.lineTo(lx - 340, ly + 26); ctx.lineTo(lx - 340, ly + 96); ctx.closePath(); ctx.fill();
+  }
+  /* water */
+  const sea = ctx.createLinearGradient(0, waterY, 0, H);
+  sea.addColorStop(0, '#2e7d96'); sea.addColorStop(0.35, '#1d5f7a'); sea.addColorStop(1, '#0e3a52');
+  ctx.fillStyle = sea; ctx.fillRect(0, waterY, PANEL_X, H - waterY);
+  /* sun glitter path */
+  ctx.fillStyle = 'rgba(255,226,160,0.5)';
+  const glitter = srand(777);
+  for (let i = 0; i < 46; i++) {
+    const gy = waterY + 8 + glitter() * (H - waterY - 20);
+    const spread = 14 + (gy - waterY) * 0.34;
+    const gx = sunX + (glitter() - 0.5) * 2 * spread + Math.sin(S.t * 2 + i) * 5;
+    ctx.fillRect(gx, gy, 10 + glitter() * 26, 2.2);
+  }
+  /* wave lines */
+  ctx.lineWidth = 2;
+  for (let row = 0; row < 9; row++) {
+    const wy = waterY + 18 + row * 34;
+    ctx.strokeStyle = 'rgba(190,230,240,' + (0.30 - row * 0.024) + ')';
+    ctx.beginPath();
+    for (let x = 0; x <= PANEL_X; x += 16) {
+      const y = wy + Math.sin(x * 0.022 + S.t * 1.7 + row * 1.3) * 3.4;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  /* exposed mudflat at low tide, right side */
+  if (tide < 0.42) {
+    ctx.fillStyle = '#6e5a42';
+    ctx.beginPath(); ctx.moveTo(PANEL_X - 430, H);
+    ctx.quadraticCurveTo(PANEL_X - 300, waterY + 66, PANEL_X - 90, waterY + 96);
+    ctx.lineTo(PANEL_X, waterY + 110); ctx.lineTo(PANEL_X, H); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    const mud = srand(31);
+    for (let i = 0; i < 26; i++) ctx.fillRect(PANEL_X - 400 + mud() * 380, waterY + 110 + mud() * 150, 14 + mud() * 30, 2);
+    text('the flats, drying', PANEL_X - 250, waterY + 150, 15, 'rgba(240,230,210,0.85)', 'center', 'italic');
+  }
+  return waterY;
+}
+
+function drawDockAndAngler(waterY) {
+  const deckY = 512;
+  /* pilings + planks */
+  ctx.fillStyle = '#4c3826';
+  for (const px of [36, 120, 204, 282]) ctx.fillRect(px, deckY, 15, H - deckY);
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  for (const px of [36, 120, 204, 282]) ctx.fillRect(px - 5, waterY + 26, 25, 3);
+  for (let i = 0; i < 9; i++) {
+    ctx.fillStyle = i % 2 ? '#7a5a38' : '#86643f';
+    ctx.fillRect(8 + i * 36, deckY - 12, 33, 13);
+  }
+  ctx.fillStyle = '#5d4429'; ctx.fillRect(4, deckY + 1, 330, 7);
+  /* creel + lantern on the dock */
+  ctx.fillStyle = '#9a743f'; rr(44, deckY - 44, 52, 33, 5); ctx.fill();
+  ctx.strokeStyle = '#6e5228'; ctx.lineWidth = 2;
+  for (let i = 1; i < 4; i++) { ctx.beginPath(); ctx.moveTo(44, deckY - 44 + i * 8); ctx.lineTo(96, deckY - 44 + i * 8); ctx.stroke(); }
+  text('creel ' + heldFish().length + '/' + creelCap(), 70, deckY - 50, 14, '#ffe9bd', 'center', 'bold');
+  const held = heldFish();
+  held.slice(0, 4).forEach((e, i) => drawFish(56 + i * 13, deckY - 40 - (i % 2) * 5, 30, e.sp, i % 2 === 0, 1));
+  ctx.strokeStyle = '#33424e'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(300, deckY - 12); ctx.lineTo(300, deckY - 86); ctx.lineTo(272, deckY - 86); ctx.stroke();
+  const lampGlow = ctx.createRadialGradient(272, deckY - 72, 2, 272, deckY - 72, 52);
+  lampGlow.addColorStop(0, 'rgba(255,214,130,0.85)'); lampGlow.addColorStop(1, 'rgba(255,214,130,0)');
+  ctx.fillStyle = lampGlow; ctx.fillRect(216, deckY - 128, 112, 112);
+  ctx.fillStyle = '#ffd98a'; rr(264, deckY - 82, 16, 20, 3); ctx.fill();
+  ctx.strokeStyle = '#33424e'; ctx.lineWidth = 2; rr(264, deckY - 82, 16, 20, 3); ctx.stroke();
+  /* the angler */
+  const ax = 196, ay = deckY - 12;
+  const lean = S.phase === 'fight' ? clamp(S.tension / 100, 0, 1) * 9 : 0;
+  ctx.strokeStyle = '#2c3e4c'; ctx.lineWidth = 9; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(ax, ay - 52); ctx.lineTo(ax - 12, ay); ctx.stroke();      // legs
+  ctx.beginPath(); ctx.moveTo(ax, ay - 52); ctx.lineTo(ax + 15, ay); ctx.stroke();
+  ctx.strokeStyle = '#b8452e'; ctx.lineWidth = 13;
+  ctx.beginPath(); ctx.moveTo(ax, ay - 52); ctx.lineTo(ax + lean * 0.5, ay - 96); ctx.stroke(); // coat
+  ctx.fillStyle = '#e8b98d';
+  ctx.beginPath(); ctx.arc(ax + lean * 0.6, ay - 108, 12, 0, Math.PI * 2); ctx.fill();  // head
+  ctx.fillStyle = '#d6b26a';                                                            // hat
+  ctx.beginPath(); ctx.ellipse(ax + lean * 0.6, ay - 116, 19, 5, -0.08, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(ax + lean * 0.6, ay - 121, 11, 7, 0, Math.PI, 0); ctx.fill();
+  const handX = ax + 26 + lean, handY = ay - 84;
+  ctx.strokeStyle = '#b8452e'; ctx.lineWidth = 8;
+  ctx.beginPath(); ctx.moveTo(ax + lean * 0.5, ay - 92); ctx.lineTo(handX, handY); ctx.stroke();
+  /* rod, bending under tension */
+  const bend = S.phase === 'fight' ? clamp(S.tension / 100, 0, 1) * 46 : 4;
+  const tipX = handX + 168, tipY = handY - 108 + bend;
+  ctx.strokeStyle = '#5d4429'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(handX - 14, handY + 12);
+  ctx.quadraticCurveTo(handX + 92, handY - 84 + bend * 0.4, tipX, tipY); ctx.stroke();
+  ctx.fillStyle = '#c9a24a'; ctx.beginPath(); ctx.arc(handX + 4, handY + 8, 7, 0, Math.PI * 2); ctx.fill();
+  return { tipX, tipY, deckY };
+}
+
+function spotBuoyPos(i, waterY) {
+  /* the current cove's three spots as buoys across the water */
+  const xs = [452, 640, 822];
+  return { x: xs[i % 3], y: waterY + 44 + (i % 3) * 30 };
+}
+function drawBuoys(waterY) {
+  SPOTS.forEach((spot, i) => {
+    if (spot.cove !== S.cove) return;
+    const p = spotBuoyPos(i, waterY);
+    const st = spotState(spot, S.clock);
+    const bob = Math.sin(S.t * 2 + i * 1.7) * 3;
+    if (st === 'dry') {
+      ctx.fillStyle = '#6e5a42';
+      ctx.beginPath(); ctx.ellipse(p.x, p.y + 16, 58, 13, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = st === 'dry' ? '#8a8a8a' : st === 'flooded' ? '#e0a52e' : '#c94f38';
+    ctx.beginPath(); ctx.moveTo(p.x - 13, p.y + bob + 8); ctx.lineTo(p.x, p.y + bob - 22);
+    ctx.lineTo(p.x + 13, p.y + bob + 8); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#f4ead2'; ctx.fillRect(p.x - 8, p.y + bob - 6, 16, 6);
+    if (st === 'flooded') {
+      ctx.strokeStyle = 'rgba(255,205,110,' + (0.55 + Math.sin(S.t * 3) * 0.3) + ')'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.ellipse(p.x, p.y + 14, 44 + Math.sin(S.t * 2.4) * 5, 10, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    const label = spot.name + (st === 'flooded' ? '  FLOODED +30%' : st === 'dry' ? '  DRY' : '');
+    ctx.font = 'bold 15px Georgia, serif';
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = i === S.spot ? 'rgba(255,214,130,0.94)' : 'rgba(8,24,36,0.78)';
+    rr(p.x - tw / 2 - 9, p.y - 56 + bob, tw + 18, 24, 7); ctx.fill();
+    text(label, p.x, p.y - 39 + bob, 15, i === S.spot ? '#3a2a10' : '#f0e6ce', 'center', 'bold');
+    buttons.push({ x: p.x - 62, y: p.y - 62, w: 124, h: 92, fn: () => selectSpot(i) });
+  });
+}
+function selectSpot(i) {
+  if (S.phase === 'fight' || S.phase === 'waiting' || S.phase === 'bite') { toast('Finish this cast first.'); return; }
+  S.spot = i; S.cove = SPOTS[i].cove;
+  const st = spotState(SPOTS[i], S.clock);
+  toast(SPOTS[i].name + ', ' + SPOTS[i].depth + ' m deep — ' +
+    (st === 'flooded' ? 'flooded: rarer fish, +30% value.' : st === 'dry' ? 'dry mud until the tide returns.' : 'open water.'));
+}
+function drawLineAndFish(waterY, rod) {
+  const buoy = spotBuoyPos(S.spot, waterY);
+  if (S.phase === 'waiting' || S.phase === 'bite') {
+    const bx = 380 + (S.bobber ? S.bobber.dist : 20) * 11;
+    const dip = S.phase === 'bite' ? 7 : Math.sin(S.t * 3) * 2.5;
+    ctx.strokeStyle = 'rgba(240,240,230,0.85)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(rod.tipX, rod.tipY);
+    ctx.quadraticCurveTo((rod.tipX + bx) / 2, Math.min(rod.tipY, waterY) + 46, bx, waterY + 30 + dip);
+    ctx.stroke();
+    ctx.fillStyle = '#c94f38'; ctx.beginPath(); ctx.arc(bx, waterY + 30 + dip, 7, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#f4ead2'; ctx.beginPath(); ctx.arc(bx, waterY + 30 + dip, 7, 0, Math.PI); ctx.fill();
+    ctx.strokeStyle = 'rgba(200,235,245,0.65)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(bx, waterY + 34 + dip, 20 + Math.sin(S.t * 3.4) * 5, 5.5, 0, 0, Math.PI * 2); ctx.stroke();
+    /* a shadow circling under the bobber */
+    drawFish(bx + Math.sin(S.t * 1.3) * 34, waterY + 74, 62, S.cove * 6 + 1, Math.cos(S.t * 1.3) < 0, 0.4);
+    if (S.phase === 'bite') {
+      ctx.fillStyle = '#ffd65e'; rr(bx - 15, waterY - 44, 30, 40, 8); ctx.fill();
+      text('!', bx, waterY - 13, 30, '#5a3a08', 'center', 'bold');
+      text('SPACE / CLICK — HOOK IT', bx, waterY - 58, 17, '#ffe9a8', 'center', 'bold');
+    }
+  }
+  if (S.phase === 'fight' && S.fish) {
+    const fx = 372 + S.dist * 11.5;
+    const surging = S.surge > 0;
+    const jump = surging ? Math.sin(clamp(1 - S.surge / 0.85, 0, 1) * Math.PI) : 0;
+    const fy = waterY + 92 - jump * 128 + Math.sin(S.t * 5) * 4;
+    ctx.strokeStyle = S.tension > 82 ? 'rgba(255,120,90,0.95)' : 'rgba(240,240,230,0.9)';
+    ctx.lineWidth = S.tension > 82 ? 2.4 : 1.6;
+    ctx.beginPath(); ctx.moveTo(rod.tipX, rod.tipY);
+    const sag = clamp(60 - S.tension * 0.55, 2, 60);
+    ctx.quadraticCurveTo((rod.tipX + fx) / 2, (rod.tipY + fy) / 2 + sag, fx - 30, fy - 6);
+    ctx.stroke();
+    if (jump > 0.05) {  // spray where it broke the surface
+      ctx.fillStyle = 'rgba(220,245,250,0.85)';
+      const spray = srand(99);
+      for (let i = 0; i < 22; i++) {
+        ctx.beginPath();
+        ctx.arc(fx + (spray() - 0.5) * 90, waterY + 30 - spray() * 34, 1.6 + spray() * 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(200,235,245,0.7)'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.ellipse(fx, waterY + 34, 56, 11, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.save(); ctx.translate(fx, fy); ctx.rotate(jump * -0.5 + Math.sin(S.t * 7) * 0.08); ctx.translate(-fx, -fy);
+    drawFish(fx, fy, 58 + S.fish.kg * 17, S.fish.sp, true, jump > 0.05 ? 1 : 0.82);
+    ctx.restore();
+    const s = SPECIES[S.fish.sp];
+    ctx.font = 'bold 16px Georgia, serif';
+    const label = s[0] + ' · ' + S.fish.kg.toFixed(1) + ' kg · ' + S.dist.toFixed(0) + ' m out' + (surging ? ' · SURGING — EASE OFF' : '');
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = surging ? 'rgba(120,34,20,0.92)' : 'rgba(8,24,36,0.85)';
+    rr(fx - tw / 2 - 11, fy - 74, tw + 22, 28, 8); ctx.fill();
+    text(label, fx, fy - 55, 16, '#ffe9bd', 'center', 'bold');
+  }
+  /* ambient jumping fish, for life */
+  for (let i = 0; i < 3; i++) {
+    const ph = (S.t * 0.14 + i * 0.37) % 1;
+    if (ph < 0.16) {
+      const jx = 470 + i * 190, jy = waterY + 40 - Math.sin(ph / 0.16 * Math.PI) * 52;
+      ctx.save(); ctx.translate(jx, jy); ctx.rotate(-0.7 + ph / 0.16 * 1.4); ctx.translate(-jx, -jy);
+      drawFish(jx, jy, 44, (S.cove * 6 + i * 2) % 24, false, 0.9);
+      ctx.restore();
+    }
+  }
+  void buoy;
+}
+
+function drawButton(x, y, w, h, label, fn, opts) {
+  opts = opts || {};
+  ctx.fillStyle = opts.hot ? '#c9862e' : opts.dim ? 'rgba(70,90,104,0.85)' : 'rgba(24,52,70,0.95)';
+  rr(x, y, w, h, 8); ctx.fill();
+  ctx.strokeStyle = opts.hot ? '#ffd98a' : 'rgba(214,178,106,0.6)'; ctx.lineWidth = 1.4;
+  rr(x, y, w, h, 8); ctx.stroke();
+  text(label, x + w / 2, y + h / 2 + (opts.sub ? -2 : 6), opts.size || 16,
+       opts.hot ? '#fff6e0' : '#f0e6ce', 'center', 'bold');
+  if (opts.sub) text(opts.sub, x + w / 2, y + h / 2 + 17, 12.5, 'rgba(240,230,206,0.85)', 'center');
+  if (fn) buttons.push({ x, y, w, h, fn });
+}
+
+function drawPlayPanel() {
+  const x = PANEL_X, w = W - PANEL_X;
+  ctx.fillStyle = '#0d2233'; ctx.fillRect(x, 0, w, H);
+  ctx.fillStyle = '#d6b26a'; ctx.fillRect(x, 0, 3, H);
+  text('TIDELEDGER', x + 24, 44, 30, '#ffd98a', 'left', 'bold');
+  text('the tide is your clock and your shop', x + 24, 66, 14.5, '#b9cdd8', 'left', 'italic');
+  /* clock + day progress */
+  text(fmtClock(S.clock), x + 24, 112, 40, '#fff3d6', 'left', 'bold');
+  text('dusk audit 20:00 · par ' + PAR, x + 150, 112, 15, '#b9cdd8');
+  bar(x + 24, 124, w - 48, 9, (S.clock - DAY_START) / (DAY_END - DAY_START), '#e8a56b');
+  /* tide gauge */
+  const tide = tideHeight(S.clock), mult = dockMultiplier(S.clock);
+  text('TIDE ' + (tideRising(S.clock) ? '▲ rising' : '▼ falling'), x + 24, 162, 16, '#9fd4e8', 'left', 'bold');
+  text('dock pays ' + mult.toFixed(2) + 'x', x + w - 24, 162, 16, mult >= 1.15 ? '#ffd65e' : '#b9cdd8', 'right', 'bold');
+  const gx = x + 24, gw = w - 48;
+  const grad = ctx.createLinearGradient(gx, 0, gx + gw, 0);
+  grad.addColorStop(0, '#7a4a3a'); grad.addColorStop(0.5, '#2e7d96'); grad.addColorStop(1, '#ffd65e');
+  ctx.fillStyle = 'rgba(255,255,255,0.12)'; rr(gx, 172, gw, 16, 8); ctx.fill();
+  ctx.fillStyle = grad; rr(gx, 172, Math.max(16, gw * tide), 16, 8); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillRect(gx + gw * tide - 2, 168, 4, 24);
+  text('low · buyer pays 0.80x', gx, 206, 12.5, '#8fa9b8');
+  text('high · 1.40x', gx + gw, 206, 12.5, '#8fa9b8', 'right');
+  /* money + counts */
+  const gross = S.ledger.reduce((a, e) => a + e.sold, 0);
+  const rows = [
+    ['Coins in pocket', String(S.coins)],
+    ['Day earnings (sold)', gross + ' / par ' + PAR],
+    ['Creel', heldFish().length + '/' + creelCap() + ' fish · ' + heldValue() + ' coins unsold'],
+    ['Catches today', S.ledger.length + ' · species ' + speciesSeen() + '/24'],
+    ['Tide bonus banked', '+' + tideBonusTotal() + ' coins'],
+  ];
+  rows.forEach(([k, v], i) => {
+    const y = 238 + i * 27;
+    text(k, x + 24, y, 15.5, '#b9cdd8');
+    text(v, x + w - 24, y, 15.5, '#fff3d6', 'right', 'bold');
+  });
+  bar(x + 24, 238 + rows.length * 27 - 14, w - 48, 8, gross / PAR, gross >= PAR ? '#8ad65e' : '#d6b26a');
+  /* cove tabs */
+  COVES.forEach((name, i) => {
+    drawButton(x + 24 + i * 74, 414, 70, 34, name.split(' ')[0], () => {
+      if (S.phase === 'fight') return;
+      S.cove = i; S.spot = SPOTS.findIndex(s => s.cove === i);
+    }, { size: 14.5, hot: S.cove === i });
+  });
+  const spot = SPOTS[S.spot], st = spotState(spot, S.clock);
+  text(spot.name + ' · ' + COVES[spot.cove] + ' · ' + spot.depth + ' m', x + 24, 478, 17, '#fff3d6', 'left', 'bold');
+  text(st === 'flooded' ? 'FLOODED — rarer fish, +30% value' :
+       st === 'dry' ? 'DRY MUD — wait for the tide (or buy Tide Boots)' : 'open water — floods at tide ' + spot.elev.toFixed(2),
+       x + 24, 500, 14.5, st === 'flooded' ? '#ffd65e' : st === 'dry' ? '#e08a6a' : '#b9cdd8');
+  /* action buttons */
+  drawButton(x + 24, 516, 140, 52, S.phase === 'fight' ? 'REELING…' : 'CAST', null,
+             { hot: S.phase === 'idle', sub: 'hold SPACE / mouse', size: 19 });
+  drawButton(x + 176, 516, 136, 52, 'SELL AT DOCK', sellAtDock,
+             { sub: heldFish().length + ' fish at ' + mult.toFixed(2) + 'x', size: 16 });
+  drawButton(x + 24, 578, 140, 42, 'ATLAS  [A]', () => { S.screen = 'atlas'; }, { size: 15 });
+  drawButton(x + 176, 578, 136, 42, 'LEDGER [L]', () => { S.screen = 'log'; }, { size: 15 });
+  text('←→ spots · ↑↓ coves · hold = cast/reel', x + 24, 648, 13.5, '#8fa9b8');
+  text('sell on high water · M mute · R new day', x + 24, 670, 13.5, '#8fa9b8');
+  if (S.best) text('best day ever: ' + S.best + ' coins', x + 24, 692, 13.5, '#d6b26a');
+}
+
+function drawFightBars() {
+  if (S.phase === 'charging') {
+    panel(330, 614, 420, 64);
+    text('CAST POWER — release in the deep zone', 540, 640, 16, '#ffe9bd', 'center', 'bold');
+    bar(356, 650, 368, 15, S.power / 100, S.power > 70 ? '#ffd65e' : '#7fc4c9');
+    ctx.fillStyle = 'rgba(255,214,94,0.35)'; ctx.fillRect(356 + 368 * 0.7, 650, 368 * 0.3, 15);
+    text('deep = rare', 356 + 368 * 0.85, 644, 12, '#ffd65e', 'center');
+  }
+  if (S.phase === 'fight' && S.fish) {
+    panel(268, 596, 544, 96);
+    const snapAt = S.owned[2] ? 130 : 100;
+    text('LINE TENSION', 292, 624, 15, '#b9cdd8', 'left', 'bold');
+    text(Math.round(S.tension) + ' / ' + snapAt + (S.surge > 0 ? '   SURGE!' : ''), 788, 624, 15,
+         S.tension > 82 ? '#ff9a7a' : '#fff3d6', 'right', 'bold');
+    bar(292, 632, 496, 16, S.tension / snapAt, S.tension > 82 ? '#e0522e' : S.tension >= 40 ? '#8ad65e' : '#7fc4c9');
+    ctx.fillStyle = 'rgba(138,214,94,0.30)';
+    ctx.fillRect(292 + 496 * (40 / snapAt), 632, 496 * (42 / snapAt), 16);
+    text('sweet spot 40–82 drains it fastest', 540, 630, 12, 'rgba(240,230,206,0.75)', 'center');
+    text('FISH STAMINA', 292, 672, 15, '#b9cdd8', 'left', 'bold');
+    const maxStam = 30 + S.fish.kg * 16 + SPECIES[S.fish.sp][5] * 12;
+    bar(430, 660, 358, 14, S.stamina / maxStam, '#e8a56b');
+    text(S.holding ? 'reeling…' : 'HOLD space / mouse to reel', 540, 692, 13.5, '#8fa9b8', 'center', 'italic');
+  }
+  if (S.toastT > 0 && S.toast) {
+    ctx.font = '16px Georgia, serif';
+    const tw = Math.min(880, ctx.measureText(S.toast).width + 36);
+    panel(472 - tw / 2, 18, tw, 40, 'rgba(8,24,36,0.88)');
+    text(S.toast, 472, 44, 16, '#ffe9bd', 'center');
+  }
+}
+/* ---------------- atlas / ledger+shop / audit screens ---------------- */
+function screenHeader(title, sub) {
+  ctx.fillStyle = 'rgba(7,19,29,0.93)'; ctx.fillRect(0, 0, W, H);
+  text(title, 48, 62, 36, '#ffd98a', 'left', 'bold');
+  text(sub, 48, 92, 17, '#b9cdd8', 'left', 'italic');
+  drawButton(W - 216, 30, 168, 44, '← BACK TO WATER', () => { S.screen = 'play'; }, { size: 15 });
+}
+function drawAtlas() {
+  screenHeader('The Atlas — 24 species, 4 coves',
+    'seen ' + speciesSeen() + '/24 today · ' + S.ledger.length + ' catches · day earnings ' +
+    S.ledger.reduce((a, e) => a + e.sold, 0) + ' coins · tide ' + fmtClock(S.clock));
+  const counts = {}; S.ledger.forEach(e => { counts[e.sp] = (counts[e.sp] || 0) + 1; });
+  SPECIES.forEach((s, i) => {
+    const col = i % 6, row = Math.floor(i / 6);
+    const x = 48 + col * 198, y = 118 + row * 140, w = 186, h = 128;
+    const seen = counts[i] > 0;
+    ctx.fillStyle = seen ? 'rgba(20,48,66,0.97)' : 'rgba(14,30,42,0.97)';
+    rr(x, y, w, h, 10); ctx.fill();
+    ctx.strokeStyle = seen ? 'rgba(214,178,106,0.75)' : 'rgba(120,140,152,0.35)';
+    ctx.lineWidth = 1.4; rr(x, y, w, h, 10); ctx.stroke();
+    drawFish(x + w / 2, y + 42, 104, i, false, 1, seen);
+    text(seen ? s[0] : '— undiscovered —', x + w / 2, y + 82, 15.5, seen ? '#fff3d6' : '#7d94a4', 'center', 'bold');
+    text(COVES[s[1]] + ' · ' + RARITY[s[5]], x + w / 2, y + 102, 13, '#9fb8c6', 'center');
+    text(seen ? s[2].toFixed(1) + '–' + s[3].toFixed(1) + ' kg · ' + s[4] + '/kg · caught ×' + counts[i]
+              : 'flood its cove and cast deep', x + w / 2, y + 120, 13, seen ? '#d6b26a' : '#63798a', 'center');
+  });
+  text('Rare and legend fish bite at flooded spots and on deep casts. The Glow Squid doubles their odds.',
+       48, H - 26, 15, '#8fa9b8', 'left', 'italic');
+}
+function drawLog() {
+  const mult = dockMultiplier(S.clock);
+  const gross = S.ledger.reduce((a, e) => a + e.sold, 0);
+  screenHeader('Ledger & dock shop',
+    fmtClock(S.clock) + ' · tide ' + (tideRising(S.clock) ? 'rising' : 'falling') +
+    ' · dock pays ' + mult.toFixed(2) + 'x right now · coins ' + S.coins + ' · earnings ' + gross + '/' + PAR);
+  /* ledger table */
+  panel(48, 118, 640, 520, 'rgba(13,34,51,0.97)');
+  text('TODAY’S LEDGER — ' + S.ledger.length + ' catches, ' + speciesSeen() + ' species', 72, 150, 18, '#ffd98a', 'left', 'bold');
+  text('time', 72, 178, 13.5, '#8fa9b8'); text('fish', 148, 178, 13.5, '#8fa9b8');
+  text('spot', 356, 178, 13.5, '#8fa9b8'); text('base', 520, 178, 13.5, '#8fa9b8', 'right');
+  text('sold', 660, 178, 13.5, '#8fa9b8', 'right');
+  S.ledger.slice(-16).forEach((e, i) => {
+    const y = 204 + i * 26;
+    if (i % 2) { ctx.fillStyle = 'rgba(255,255,255,0.045)'; ctx.fillRect(62, y - 18, 612, 24); }
+    drawFish(126, y - 5, 28, e.sp, false, 1);
+    text(e.when, 72, y, 14.5, '#9fb8c6');
+    text(SPECIES[e.sp][0] + ' ' + e.kg.toFixed(1) + 'kg', 148, y, 14.5, '#f0e6ce');
+    text(e.spot + (e.flooded ? ' ✦' : ''), 356, y, 14, '#9fb8c6');
+    text(String(e.base), 520, y, 14.5, '#f0e6ce', 'right');
+    text(e.sold ? String(e.sold) + (e.bonus ? ' (+' + e.bonus + ')' : '') : 'in creel',
+         660, y, 14.5, e.sold ? '#8ad65e' : '#ffd65e', 'right', 'bold');
+  });
+  const ly = 204 + Math.min(16, S.ledger.length) * 26 + 8;
+  text('✦ = caught at a flooded spot (+30% base) · (+n) = tide bonus on the sale', 72, Math.min(ly, 622), 13, '#8fa9b8', 'left', 'italic');
+  /* shop */
+  panel(712, 118, 520, 520, 'rgba(13,34,51,0.97)');
+  text('DOCK SHOP — 8 pieces of gear (' + S.owned.filter(Boolean).length + ' owned)', 736, 150, 18, '#ffd98a', 'left', 'bold');
+  GEAR.forEach((g, i) => {
+    const y = 168 + i * 52;
+    text(g.name, 736, y + 16, 16.5, S.owned[i] ? '#8ad65e' : '#fff3d6', 'left', 'bold');
+    text(g.note, 736, y + 37, 13.5, '#9fb8c6');
+    if (S.owned[i]) text('OWNED', 1208, y + 22, 15, '#8ad65e', 'right', 'bold');
+    else drawButton(1096, y, 112, 40, g.price + ' coins', () => buyGear(i),
+                    { size: 15, dim: S.coins < g.price });
+  });
+  drawButton(736, 584, 300, 44, 'SELL CREEL — ' + heldFish().length + ' fish at ' + mult.toFixed(2) + 'x',
+             sellAtDock, { hot: heldFish().length > 0, size: 16 });
+  text('worth ' + Math.round(heldValue() * mult) + ' now', 1052, 612, 15, '#ffd65e');
+}
+function drawAudit() {
+  const gross = S.ledger.reduce((a, e) => a + e.sold, 0);
+  const best = bestFish();
+  const ratio = gross / PAR;
+  const grade = ratio >= 1.25 ? 'S — Harbour Legend' : ratio >= 1.05 ? 'A — Tide Reader' :
+                ratio >= 0.85 ? 'B — Steady Hand' : ratio >= 0.6 ? 'C — Fair Day' : 'D — The Tide Won';
+  panel(300, 66, 680, 588, 'rgba(9,24,38,0.94)');
+  text('DUSK AUDIT', 640, 128, 42, '#ffd98a', 'center', 'bold');
+  text('the ledger closes at 20:00 — every number below was earned on the water', 640, 158, 16, '#b9cdd8', 'center', 'italic');
+  const rows = [
+    ['Catches landed', S.ledger.length + ' fish'],
+    ['Species in the atlas', speciesSeen() + ' / 24'],
+    ['Best fish', best ? SPECIES[best.sp][0] + ' · ' + best.kg.toFixed(1) + ' kg at ' + best.spot : '—'],
+    ['Sold at the dock', gross + ' coins'],
+    ['of which tide bonus', '+' + tideBonusTotal() + ' coins (selling on high water)'],
+    ['Coins left in pocket', S.coins + ' (after gear)'],
+    ['Par for the day', PAR + ' coins'],
+  ];
+  rows.forEach(([k, v], i) => {
+    const y = 206 + i * 40;
+    if (i % 2) { ctx.fillStyle = 'rgba(255,255,255,0.05)'; ctx.fillRect(336, y - 26, 608, 36); }
+    text(k, 356, y, 18, '#b9cdd8');
+    text(v, 924, y, 18, '#fff3d6', 'right', 'bold');
+  });
+  if (best) drawFish(478, 502, 150, best.sp, false, 1);
+  bar(356, 544, 568, 18, ratio, ratio >= 1 ? '#8ad65e' : '#d6b26a');
+  text('earnings vs par: ' + Math.round(ratio * 100) + '%', 640, 558, 14, '#14301c', 'center', 'bold');
+  ctx.save(); ctx.translate(806, 500); ctx.rotate(-0.13);
+  ctx.strokeStyle = ratio >= 1 ? '#8ad65e' : '#e0a52e'; ctx.lineWidth = 3.5;
+  rr(-118, -30, 236, 60, 10); ctx.stroke();
+  text(grade, 0, 8, 21, ratio >= 1 ? '#8ad65e' : '#e0a52e', 'center', 'bold');
+  ctx.restore();
+  drawButton(490, 586, 300, 48, 'FISH ANOTHER DAY  [R]', newDay, { hot: true, size: 17 });
+}
+function drawTitle() {
+  ctx.fillStyle = 'rgba(6,16,26,0.55)'; ctx.fillRect(0, 0, PANEL_X, H);
+  panel(120, 150, 704, 392, 'rgba(9,24,38,0.93)');
+  text('TIDELEDGER', 472, 232, 58, '#ffd98a', 'center', 'bold');
+  text('the tide is your clock and your shop', 472, 266, 20, '#b9cdd8', 'center', 'italic');
+  const lines = [
+    'One day, 06:00 to dusk. 12 named spots across 4 coves, 24 species, 8 pieces of gear.',
+    'The tide floods spots (+30% fish) and dries flats to mud — and it sets the dock price:',
+    'sell at high water for 1.40x, at low water for 0.80x. Read one gauge, run the whole day.',
+    'Hold SPACE to charge a cast, release deep for rare fish, hook on the !, then reel with',
+    'hold-and-ease: tension 40–82 drains the fish, past the limit the line snaps.',
+    'Beat the par of ' + PAR + ' coins by the 20:00 audit.',
+  ];
+  lines.forEach((l, i) => text(l, 472, 312 + i * 30, 16.5, '#f0e6ce', 'center'));
+  drawButton(332, 462, 280, 54, 'CAST OFF  [Enter]', () => { S.started = true; }, { hot: true, size: 19 });
+}
+
+/* ---------------- input ---------------- */
+function pressDown() {
+  if (!S.started) { S.started = true; return; }
+  if (S.screen !== 'play') return;
+  S.holding = true;
+  if (S.phase === 'idle') startCharge();
+  else if (S.phase === 'bite') hookFish();
+}
+function pressUp() {
+  S.holding = false;
+  if (S.phase === 'charging') releaseCast();
+}
+function canvasPos(ev) {
+  const r = cv.getBoundingClientRect();
+  return { x: (ev.clientX - r.left) * W / r.width, y: (ev.clientY - r.top) * H / r.height };
+}
+cv.addEventListener('mousedown', ev => {
+  const p = canvasPos(ev);
+  const hit = buttons.find(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h);
+  if (hit) { hit.fn(); return; }
+  pressDown();
+});
+window.addEventListener('mouseup', pressUp);
+window.addEventListener('keydown', ev => {
+  if (ev.repeat) return;
+  const k = ev.key;
+  if (k === ' ' || k === 'Enter') { ev.preventDefault(); pressDown(); }
+  else if (k === 'ArrowLeft' || k === 'ArrowRight') {
+    const dir = k === 'ArrowRight' ? 1 : -1;
+    const inCove = SPOTS.map((s, i) => i).filter(i => SPOTS[i].cove === S.cove);
+    const at = inCove.indexOf(S.spot);
+    selectSpot(inCove[(at + dir + inCove.length) % inCove.length]);
+  } else if (k === 'ArrowUp' || k === 'ArrowDown') {
+    const dir = k === 'ArrowDown' ? 1 : -1;
+    S.cove = (S.cove + dir + COVES.length) % COVES.length;
+    S.spot = SPOTS.findIndex(s => s.cove === S.cove);
+    toast(COVES[S.cove] + ' — ' + SPOTS[S.spot].name + ' first. ←→ for its other spots.');
+  } else if (k === 'a' || k === 'A') S.screen = S.screen === 'atlas' ? 'play' : 'atlas';
+  else if (k === 'l' || k === 'L') S.screen = S.screen === 'log' ? 'play' : 'log';
+  else if (k === 's' || k === 'S') sellAtDock();
+  else if (k === 'm' || k === 'M') { S.muted = !S.muted; toast(S.muted ? 'Muted.' : 'Sound on.'); }
+  else if (k === 'r' || k === 'R') newDay();
+  else if (k === 'Escape') S.screen = 'play';
+});
+window.addEventListener('keyup', ev => { if (ev.key === ' ') pressUp(); });
+function fitCanvas() {
+  const scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+  cv.style.width = Math.floor(W * scale) + 'px';
+  cv.style.height = Math.floor(H * scale) + 'px';
+}
+window.addEventListener('resize', fitCanvas); fitCanvas();
+
+/* ---------------- staged screenshot states ----------------
+   ?shot=play|atlas|log|audit freezes one honest late-game day: the same
+   14-catch ledger (11 sold, 3 in the creel), the same coins after the
+   same gear purchases, the same 18:36 rising tide — and the audit is
+   that same day finished: 3 more catches, creel sold at dusk. Every
+   total on screen is computed from the ledger, so the four frames
+   interlock by construction.                                        */
+function presetLedger() {
+  /* [species, kg, sale multiplier (0 = still in creel), flooded?, time, spot] */
+  const rows = [
+    [1, 0.8, 1.24, false, '07:12', 'Gull Post'],
+    [0, 0.4, 1.24, false, '07:40', 'Gull Post'],
+    [6, 1.4, 1.31, false, '08:26', 'Reed Narrows'],
+    [2, 1.1, 1.31, true,  '09:05', 'Bell Buoy'],
+    [3, 0.9, 1.18, false, '10:18', 'Harbour Mouth'],
+    [7, 1.3, 1.36, true,  '11:02', 'Sunken Bell'],
+    [12, 1.0, 1.36, false, '12:20', 'Flounder Flat'],
+    [1, 0.7, 1.28, false, '13:14', 'Bell Buoy'],
+    [13, 0.8, 1.28, false, '14:02', 'Wreck Ribs'],
+    [18, 0.8, 1.33, false, '15:10', 'Ashfall Pool'],
+    [6, 1.2, 1.33, false, '16:04', 'Eelgrass Bed'],
+    [2, 1.3, 0, true,  '17:02', 'Bell Buoy'],
+    [7, 1.6, 0, false, '17:38', 'Sunken Bell'],
+    [12, 0.6, 0, false, '18:12', 'Flounder Flat'],
+  ];
+  return rows.map(([sp, kg, mult, flooded, when, spot]) => {
+    const base = Math.round(kg * SPECIES[sp][4] * (flooded ? 1.3 : 1));
+    const sold = mult ? Math.round(base * mult) : 0;
+    return { sp, kg, base, sold, bonus: Math.max(0, sold - base), when, spot, flooded };
+  });
+}
+function stageShot(name) {
+  S.shot = name; S.started = true; S.t = 12.34;
+  S.ledger = presetLedger();
+  S.owned = [true, true, false, true, false, true, false, false];  // bamboo+carbon+glass lure+wide creel
+  const gross = S.ledger.reduce((a, e) => a + e.sold, 0);
+  const gearSpent = GEAR.reduce((a, g, i) => a + (S.owned[i] ? g.price : 0), 0);
+  S.coins = gross - gearSpent;
+  S.clock = 18 * 60 + 36;                       // 18:36, tide high and rising
+  S.cove = 1; S.spot = 4;                       // Sunken Bell, flooded
+  S.lastCatch = S.ledger[S.ledger.length - 1];
+  if (name === 'play') {
+    S.screen = 'play'; S.phase = 'fight';
+    S.fish = { sp: 7, kg: 2.9 };                // a Glassfin Pike, surging
+    S.dist = 14.5; S.tension = 63; S.surge = 0.55; S.holding = true;
+    S.stamina = (30 + 2.9 * 16 + 2 * 12) * 0.41;
+    S.toast = 'Flooded spot, deep cast — and the dock pays ' + dockMultiplier(S.clock).toFixed(2) + 'x if you land it.';
+    S.toastT = 99;
+  } else if (name === 'atlas') { S.screen = 'atlas'; }
+  else if (name === 'log') { S.screen = 'log'; }
+  else if (name === 'audit') {
+    /* the same day, finished: the Glassfin landed, two more after it,
+       and the creel sold at the dusk tide price */
+    const extra = [
+      [7, 2.9, 1.34, true, '18:44', 'Sunken Bell'],
+      [10, 1.4, 1.30, false, '19:16', 'Reed Narrows'],
+      [0, 0.5, 1.30, false, '19:41', 'Gull Post'],
+    ];
+    for (const [sp, kg, mult, flooded, when, spot] of extra) {
+      const base = Math.round(kg * SPECIES[sp][4] * (flooded ? 1.3 : 1));
+      const sold = Math.round(base * mult);
+      S.ledger.push({ sp, kg, base, sold, bonus: Math.max(0, sold - base), when, spot, flooded });
+    }
+    const duskMult = dockMultiplier(DAY_END);
+    for (const e of S.ledger) {
+      if (!e.sold) { e.sold = Math.round(e.base * duskMult); e.bonus = Math.max(0, e.sold - e.base); }
+    }
+    S.coins = S.ledger.reduce((a, e) => a + e.sold, 0) - gearSpent;
+    S.clock = DAY_END; S.screen = 'audit';
+  }
+}
+const shotParam = new URLSearchParams(location.search).get('shot');
+if (shotParam) stageShot(shotParam);
+
+/* ---------------- main loop ---------------- */
+let lastTs = 0;
+function frame(ts) {
+  const dt = Math.min(0.05, lastTs ? (ts - lastTs) / 1000 : 0.016);
+  lastTs = ts;
+  if (!S.shot) update(dt); else S.t = 12.34 + Math.sin(ts / 900) * 0.001;
+  buttons.length = 0;
+  const waterY = drawScene();
+  const rod = drawDockAndAngler(waterY);
+  drawBuoys(waterY);
+  drawLineAndFish(waterY, rod);
+  drawPlayPanel();
+  drawFightBars();
+  if (S.screen === 'atlas') drawAtlas();
+  else if (S.screen === 'log') drawLog();
+  else if (S.screen === 'audit') drawAudit();
+  if (!S.started) drawTitle();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
